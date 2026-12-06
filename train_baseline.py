@@ -15,9 +15,14 @@ Usage (run from the repo root, after prepare_mug500.py has produced
 data/processed/mug500/):
     python train_baseline.py --config configs/exp1_original.yaml
 
-Everything here runs on CPU (no .cuda() anywhere, unlike upstream's
-train.py which hardcodes CUDA). Expect this to be slow -- that is exactly
-why the report records "CPU only" as a known constraint (section 10).
+Runs on GPU automatically when one is available (torch.cuda.is_available()),
+falling back to CPU otherwise -- no code changes needed either way, since
+models/cpu_ops.py's sampling ops and utils/metrics.py's Chamfer/F-score are
+plain PyTorch (they follow whatever device the input tensors are on, not a
+compiled CUDA extension like upstream's train.py hardcodes). On a Colab GPU
+runtime (Runtime -> Change runtime type -> GPU) this is simply fast; with no
+GPU it still works, just slower -- that CPU-only mode was the original
+constraint recorded in the report (section 10) before GPU access was added.
 """
 
 import argparse
@@ -70,17 +75,17 @@ def denormalize_batch_to_mm(points_norm_batch: torch.Tensor, sample_ids: list[st
         norm_path = os.path.join(processed_dir, f"{sid}_norm.json")
         center, scale, _ = load_norm_params(norm_path)
         pts_np = points_norm_batch[b].detach().cpu().numpy()
-        out[b] = torch.from_numpy(denormalize(pts_np, center, scale).astype(np.float32))
+        out[b] = torch.from_numpy(denormalize(pts_np, center, scale).astype(np.float32)).to(out.device)
     return out
 
 
-def run_validation(net, dataloader, cfg, epoch, logger):
+def run_validation(net, dataloader, cfg, epoch, logger, device):
     net.eval()
     meters = {k: AverageMeter() for k in ["cd_p", "cd_t", "precision", "recall", "f1"]}
     with torch.no_grad():
         for batch in dataloader:
-            partial = batch["partial"]          # (B, 3, n_partial)  -- XYZ only, no geo feats
-            complete = batch["complete"]        # (B, n_complete, 3)
+            partial = batch["partial"].to(device)          # (B, 3, n_partial)  -- XYZ only, no geo feats
+            complete = batch["complete"].to(device)        # (B, n_complete, 3)
 
             result = net(partial, complete, is_training=False)
             fine1 = result["out2"]              # (B, n_complete, 3), normalized space
@@ -131,6 +136,16 @@ def main():
     np.random.seed(seed)
     logger.info("Random seed: %d", seed)
 
+    # ---- device ----
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        logger.info("Using device: cuda (%s)", torch.cuda.get_device_name(0))
+    else:
+        logger.info(
+            "Using device: cpu -- no CUDA GPU detected. If you expected a GPU "
+            "(e.g. on Colab), check Runtime -> Change runtime type -> GPU."
+        )
+
     # ---- data ----
     # geo_mode="none": this is the plain baseline, so we never even load
     # normals/curvature, keeping the comparison with train_contribution.py
@@ -151,8 +166,7 @@ def main():
     # baseline file already fixes explicitly -- see pointattn_baseline.py.
     class _Args:
         dataset = "pcn"
-    net = Model(_Args())
-    # NOTE: no net.cuda() -- this is the deliberate CPU adaptation.
+    net = Model(_Args()).to(device)
 
     optimizer = optim.Adam(
         net.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"],
@@ -170,7 +184,7 @@ def main():
     start_epoch = 0
     ckpt_path = os.path.join(cfg["work_dir"], "model_last.pth")
     if os.path.exists(ckpt_path):
-        ckpt = torch.load(ckpt_path, map_location="cpu")
+        ckpt = torch.load(ckpt_path, map_location=device)
         net.load_state_dict(ckpt["net_state_dict"])
         if "optimizer_state_dict" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer_state_dict"])
@@ -204,8 +218,8 @@ def main():
         for i, batch in enumerate(train_loader):
             optimizer.zero_grad()
 
-            partial = batch["partial"]      # (B, 3, n_partial)
-            complete = batch["complete"]    # (B, n_complete, 3)
+            partial = batch["partial"].to(device)      # (B, 3, n_partial)
+            complete = batch["complete"].to(device)    # (B, n_complete, 3)
 
             _, loss2, net_loss = net(partial, complete, is_training=True)
             train_loss_meter.update(net_loss.item())
@@ -233,7 +247,7 @@ def main():
             logger.info("Saved checkpoint: %s (epoch=%d)", ckpt_path, epoch)
 
         if epoch % cfg["epoch_interval_to_val"] == 0 or epoch == cfg["nepoch"] - 1:
-            run_validation(net, val_loader, cfg, epoch, logger)
+            run_validation(net, val_loader, cfg, epoch, logger, device)
 
     logger.info("Training finished (%s).", cfg["experiment_name"])
 

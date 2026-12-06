@@ -43,7 +43,7 @@ def denormalize_batch_to_mm(points_norm_batch: torch.Tensor, sample_ids: list[st
         norm_path = os.path.join(processed_dir, f"{sid}_norm.json")
         center, scale, _ = load_norm_params(norm_path)
         pts_np = points_norm_batch[b].detach().cpu().numpy()
-        out[b] = torch.from_numpy(denormalize(pts_np, center, scale).astype(np.float32))
+        out[b] = torch.from_numpy(denormalize(pts_np, center, scale).astype(np.float32)).to(out.device)
     return out
 
 
@@ -60,6 +60,9 @@ def main():
     if not os.path.exists(ckpt_path):
         raise SystemExit(f"No checkpoint at {ckpt_path} -- train this experiment first.")
 
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
+
     test_ds = SkullCompletionDataset(cfg["processed_dir"], split="test", geo_mode=geo_mode)
     test_loader = DataLoader(test_ds, batch_size=cfg["batch_size"], shuffle=False,
                               num_workers=cfg["workers"], collate_fn=collate_skull_batch)
@@ -70,13 +73,13 @@ def main():
 
     if geo_mode == "none":
         from models.pointattn_baseline import Model
-        net = Model(_Args())
+        net = Model(_Args()).to(device)
     else:
         from models.pointattn_geo import ModelGeo
         geo_dim = GEO_MODE_DIM[geo_mode]
-        net = ModelGeo(_Args(), geo_dim=geo_dim)
+        net = ModelGeo(_Args(), geo_dim=geo_dim).to(device)
 
-    ckpt = torch.load(ckpt_path, map_location="cpu")
+    ckpt = torch.load(ckpt_path, map_location=device)
     net.load_state_dict(ckpt["net_state_dict"])
     net.eval()
     print(f"loaded checkpoint from epoch {ckpt['epoch']}")
@@ -87,12 +90,12 @@ def main():
     per_batch = {k: [] for k in ["cd_p", "cd_t", "precision", "recall", "f1"]}
     with torch.no_grad():
         for batch in test_loader:
-            partial = batch["partial"]
-            complete = batch["complete"]
+            partial = batch["partial"].to(device)
+            complete = batch["complete"].to(device)
             if geo_mode == "none":
                 result = net(partial, complete, is_training=False)
             else:
-                geo_feats = batch["geo_feats"]
+                geo_feats = batch["geo_feats"].to(device)
                 result = net(partial, geo_feats, complete, is_training=False)
             fine1 = result["out2"]
 

@@ -139,19 +139,27 @@ tests/test_pipeline_smoke.py  end-to-end CPU smoke test on synthetic data
 LICENSE_NOTE.md             attribution / licensing for adapted upstream code
 ```
 
-## 9. Why the code differs from the upstream repo on CPU
+## 9. Why the code differs from the upstream repo (portable CPU/GPU ops)
 
 The original PointAttN repo's point-sampling ops (`furthest_point_sample`,
 `gather_points`) come from a **compiled CUDA extension**
 (`utils/mm3d_pn2`), and its Chamfer-distance loss uses another CUDA
-kernel. Both are GPU-only. Since this project trains on Google Colab
-**CPU** (confirmed with the supervisor), `models/cpu_ops.py` reimplements
-the two sampling ops in plain PyTorch, and `utils/metrics.py` uses the
-upstream repo's *own* pure-Python Chamfer distance fallback
-(`chamfer_python.py`) instead of the CUDA kernel. The model architecture
-itself is byte-for-byte the same logic as upstream — only the compute
-backend changed. This is documented in detail at the top of
-`models/cpu_ops.py` and `models/pointattn_baseline.py`.
+kernel. Both are GPU-only, and only buildable with a CUDA toolchain.
+`models/cpu_ops.py` reimplements the two sampling ops in plain PyTorch, and
+`utils/metrics.py` uses the upstream repo's *own* pure-Python Chamfer
+distance fallback (`chamfer_python.py`) instead of the CUDA kernel. The
+model architecture itself is byte-for-byte the same logic as upstream —
+only the compute backend changed. This is documented in detail at the top
+of `models/cpu_ops.py` and `models/pointattn_baseline.py`.
+
+Because all of this is plain PyTorch (no compiled extension), it follows
+whichever device the input tensors are on: `train_baseline.py` /
+`train_contribution.py` / `evaluate.py` auto-detect
+`torch.cuda.is_available()` and move the model + batches to GPU when one is
+present, with no other code changes needed. Training started out CPU-only
+(confirmed with the supervisor, back when only free Colab CPU was
+available); GPU access (Google AI Pro / Colab GPU runtime) is now used when
+available, and the project still runs correctly on CPU as a fallback.
 
 ## 10. How to run
 
@@ -191,14 +199,19 @@ python train_contribution.py --config configs/exp4_geometry_enhanced.yaml
 - The real MUG500+ figshare article bundles the 500 healthy skulls into
   many range-archives (`A0001-A0020.zip`, `A0021-A0030.zip`, ...), each
   several GB, mostly because the `.nrrd` CT volumes (which this project
-  does not need) are bundled together with the `.stl` meshes. For a
-  CPU-only Colab project there is no need to download the full ~200GB
-  article — a handful of the smaller range-archives (picked via figshare's
-  `GET /v2/articles/9616319/files` API, which lists every archive and its
-  size) gives a perfectly adequate train/val/test sample (e.g. ~25-30
-  skulls) at a few GB. `prepare_mug500.py --raw_dir` recursively searches
-  for `.stl` files under whatever you extracted, so partial downloads work
-  with no changes to the script.
+  does not need) are bundled together with the `.stl` meshes. There is no
+  need to download the full ~200GB article — a subset of range-archives
+  (picked via figshare's `GET /v2/articles/9616319/files` API, which lists
+  every archive and its size) is enough. The project started with a ~25
+  skull pilot subset on CPU and has since scaled up to a ~250 skull subset
+  on GPU (see `thesis_pipeline.ipynb`, which queries the API itself,
+  picks the most storage-efficient archives first, and downloads/processes
+  them one at a time so local disk never has to hold the whole subset at
+  once). `prepare_mug500.py --raw_dir` recursively searches for `.stl`
+  files under whatever you extracted, so partial downloads work with no
+  changes to the script, and repeated runs **merge** newly processed
+  skulls into any existing `data/processed/mug500/manifest.json` instead
+  of overwriting it (see that script's own docstring).
 - 21 of the real `.stl`/`.nrrd` files are reported as corrupted by a
   related paper using this dataset; `prepare_mug500.py` already skips any
   mesh file it fails to read (with a printed warning) instead of crashing

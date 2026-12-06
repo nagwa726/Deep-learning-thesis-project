@@ -66,18 +66,20 @@ def denormalize_batch_to_mm(points_norm_batch: torch.Tensor, sample_ids: list[st
         norm_path = os.path.join(processed_dir, f"{sid}_norm.json")
         center, scale, _ = load_norm_params(norm_path)
         pts_np = points_norm_batch[b].detach().cpu().numpy()
-        out[b] = torch.from_numpy(denormalize(pts_np, center, scale).astype(np.float32))
+        out[b] = torch.from_numpy(denormalize(pts_np, center, scale).astype(np.float32)).to(out.device)
     return out
 
 
-def run_validation(net, dataloader, cfg, epoch, logger):
+def run_validation(net, dataloader, cfg, epoch, logger, device):
     net.eval()
     meters = {k: AverageMeter() for k in ["cd_p", "cd_t", "precision", "recall", "f1"]}
     with torch.no_grad():
         for batch in dataloader:
-            partial = batch["partial"]
+            partial = batch["partial"].to(device)
             geo_feats = batch["geo_feats"]        # [CONTRIBUTION] may be None only if geo_mode=="none"
-            complete = batch["complete"]
+            if geo_feats is not None:
+                geo_feats = geo_feats.to(device)
+            complete = batch["complete"].to(device)
 
             result = net(partial, geo_feats, complete, is_training=False)   # [CONTRIBUTION] extra arg
             fine1 = result["out2"]
@@ -135,6 +137,16 @@ def main():
     np.random.seed(seed)
     logger.info("Random seed: %d", seed)
 
+    # ---- device ----
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        logger.info("Using device: cuda (%s)", torch.cuda.get_device_name(0))
+    else:
+        logger.info(
+            "Using device: cpu -- no CUDA GPU detected. If you expected a GPU "
+            "(e.g. on Colab), check Runtime -> Change runtime type -> GPU."
+        )
+
     # ---- data ----
     train_ds = SkullCompletionDataset(cfg["processed_dir"], split="train", geo_mode=geo_mode)  # [CONTRIBUTION]
     val_ds = SkullCompletionDataset(cfg["processed_dir"], split="val", geo_mode=geo_mode)        # [CONTRIBUTION]
@@ -147,7 +159,7 @@ def main():
     # ---- model ----
     class _Args:
         dataset = "pcn"
-    net = ModelGeo(_Args(), geo_dim=geo_dim)                                 # [CONTRIBUTION]
+    net = ModelGeo(_Args(), geo_dim=geo_dim).to(device)                      # [CONTRIBUTION]
 
     optimizer = optim.Adam(
         net.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"],
@@ -162,7 +174,7 @@ def main():
     start_epoch = 0
     ckpt_path = os.path.join(cfg["work_dir"], "model_last.pth")
     if os.path.exists(ckpt_path):
-        ckpt = torch.load(ckpt_path, map_location="cpu")
+        ckpt = torch.load(ckpt_path, map_location=device)
         net.load_state_dict(ckpt["net_state_dict"])
         if "optimizer_state_dict" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer_state_dict"])
@@ -196,9 +208,11 @@ def main():
         for i, batch in enumerate(train_loader):
             optimizer.zero_grad()
 
-            partial = batch["partial"]
+            partial = batch["partial"].to(device)
             geo_feats = batch["geo_feats"]                                  # [CONTRIBUTION]
-            complete = batch["complete"]
+            if geo_feats is not None:
+                geo_feats = geo_feats.to(device)
+            complete = batch["complete"].to(device)
 
             _, loss2, net_loss = net(partial, geo_feats, complete, is_training=True)  # [CONTRIBUTION]
             train_loss_meter.update(net_loss.item())
@@ -223,7 +237,7 @@ def main():
             logger.info("Saved checkpoint: %s (epoch=%d)", ckpt_path, epoch)
 
         if epoch % cfg["epoch_interval_to_val"] == 0 or epoch == cfg["nepoch"] - 1:
-            run_validation(net, val_loader, cfg, epoch, logger)
+            run_validation(net, val_loader, cfg, epoch, logger, device)
 
     logger.info("Training finished (%s).", cfg["experiment_name"])
 

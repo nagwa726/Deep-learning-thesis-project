@@ -10,8 +10,8 @@ work_dir: outputs/exp2_normals
 # Everything below is IDENTICAL to exp1_original.yaml on purpose, per the
 # report's requirement to hold training/eval settings fixed across the
 # ablation study so the comparison is fair.
-batch_size: 4
-workers: 0
+batch_size: 16          # larger now that this runs on a GPU runtime
+workers: 2
 nepoch: 100
 manual_seed: 42
 

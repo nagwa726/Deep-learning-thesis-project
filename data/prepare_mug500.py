@@ -78,6 +78,24 @@ this script searches --raw_dir recursively for any folder that holds a
 Run with --self_test to generate a handful of SYNTHETIC ellipsoid "skulls"
 instead of reading real mesh files -- useful to verify the whole pipeline
 runs correctly before the real dataset is available (see tests/).
+
+INCREMENTAL / MERGE BEHAVIOUR (added for scaling past a handful of skulls):
+figshare bundles this dataset into many range-archives, and downloading them
+all into one giant local directory before processing can need more local
+disk than a Colab runtime has free. So this script is safe to call multiple
+times with DIFFERENT --raw_dir values, one extracted archive at a time
+(download archive -> run this script -> delete the extracted archive ->
+repeat for the next archive). If --out_dir already contains a manifest.json
+from a previous run, this run's newly processed samples are MERGED into it
+(existing entries are kept, new ids are added, an id reprocessed again
+overwrites its old entry) rather than overwriting the whole manifest, and
+the train/val/test split is recomputed from the FULL combined set of ids
+every time so the split fractions stay correct as the dataset grows. (The
+exact per-sample random sub-seeds will differ from a single one-shot run
+over all skulls at once, since each invocation restarts its own RNG
+sequence -- harmless, since what matters is that each sample is processed
+soundly, not that two different call patterns are bit-identical.) To force
+a clean, non-merged run, delete --out_dir first.
 """
 
 from __future__ import annotations
@@ -354,7 +372,7 @@ def main():
                 # crashing the whole batch.
                 print(f"[prepare_mug500] WARNING: skipping {sid} ({stl_path}): {e}")
 
-    manifest = {"samples": [], "args": vars(args)}
+    new_samples_by_id: dict[str, dict] = {}
     for sid in sample_ids:
         try:
             sample = process_one_skull(raw_clouds[sid], sid, args, rng)
@@ -362,16 +380,37 @@ def main():
             print(f"[prepare_mug500] WARNING: skipping {sid} during processing: {e}")
             continue
         path = _save_sample(sample, args.out_dir)
-        manifest["samples"].append({
+        new_samples_by_id[sid] = {
             "id": sid, "path": os.path.basename(path),
             "actual_kept_fraction_before_resize": sample["actual_kept_fraction_before_resize"],
-        })
+        }
         print(f"[prepare_mug500] {sid}: kept_fraction(before resize)="
               f"{sample['actual_kept_fraction_before_resize']:.3f} "
               f"(target={1 - args.missing_ratio:.2f})")
 
-    # deterministic train/val/test split
-    ids = [s["id"] for s in manifest["samples"]]
+    # ---- merge with any samples already in --out_dir from a previous
+    # (incremental, per-archive) invocation, rather than overwriting them ----
+    manifest_path = os.path.join(args.out_dir, "manifest.json")
+    samples_by_id: dict[str, dict] = {}
+    if os.path.exists(manifest_path):
+        with open(manifest_path) as f:
+            old_manifest = json.load(f)
+        n_stale = 0
+        for s in old_manifest.get("samples", []):
+            if os.path.exists(os.path.join(args.out_dir, s["path"])):
+                samples_by_id[s["id"]] = s
+            else:
+                n_stale += 1  # .npz vanished somehow -- drop it rather than keep a dangling entry
+        if n_stale:
+            print(f"[prepare_mug500] NOTE: dropped {n_stale} stale manifest entries whose .npz no longer exists")
+        if samples_by_id:
+            print(f"[prepare_mug500] merging with {len(samples_by_id)} sample(s) already in {args.out_dir}")
+    samples_by_id.update(new_samples_by_id)  # this run's samples take precedence if reprocessed
+
+    manifest = {"samples": list(samples_by_id.values()), "args": vars(args)}
+
+    # deterministic train/val/test split over the FULL combined set of ids
+    ids = sorted(samples_by_id.keys())  # sort first so shuffle is reproducible regardless of dict/insertion order
     rng.shuffle(ids)
     n = len(ids)
     n_val = max(1, int(round(n * args.val_frac))) if n > 2 else 0
