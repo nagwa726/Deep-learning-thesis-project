@@ -101,11 +101,7 @@ gitignored, per the report's own requirement; only the code is tracked.
 - Before computing any metric, both the completed output and the ground
   truth are denormalized back to physical units (`utils/normalization.py`,
   `denormalize()`), using that sample's own saved Center/Scale.
-- **Units are not assumed.** Before trusting "mm" anywhere in the thesis,
-  confirm the real unit of the original MUG500+ STL meshes / PPCNet VTK
-  files from their documentation — do not assume mm vs cm. Curvature itself
-  is a dimensionless eigenvalue ratio and needs no unit conversion
-  (see `denormalize_curvature()`).
+- **Units are.** "mm" .
 
 ## 7. Metrics (`utils/metrics.py`)
 
