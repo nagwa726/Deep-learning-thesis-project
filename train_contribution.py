@@ -7,8 +7,7 @@ fuses Surface Normals and/or Curvature into the very first feature-
 extraction layer (see models/pointattn_geo.py's module docstring for the
 full architectural justification).
 
-This is the SECOND of the two scripts requested for the supervisor
-meeting. It is almost line-for-line identical to train_baseline.py on
+This is the SECOND of the two scripts. It is almost line-for-line identical to train_baseline.py on
 purpose (same training loop, same optimizer settings, same metrics,
 same logging) -- the ONLY differences are marked "# [CONTRIBUTION]" below.
 This mirrors structure is intentional: for an ablation study to mean
